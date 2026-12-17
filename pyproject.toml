@@ -1,6 +1,6 @@
 [project]
 name = "django-tasks"
-version = "0.5.0"
+version = "0.5.1"
 description = "Django-Kachel für die offenen Tasks des lokalen Taskwarrior, mit Snooze, Abhaken und Anlegen"
 readme = "README.md"
 requires-python = ">=3.12"

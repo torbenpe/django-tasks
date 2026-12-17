@@ -43,10 +43,11 @@
   cursor: pointer;
 }
 /* Statuspunkt quadratisch: runde Punkte sind Healthchecks u. ä. vorbehalten */
-.tk-light { width: 14px; height: 14px; border-radius: 0; flex-shrink: 0; background: var(--tk-grey); }
-.tk-light.is-red { background: var(--tk-red); }
-.tk-light.is-amber { background: var(--tk-amber); }
-.tk-light.is-green { background: var(--tk-green); }
+/* Status wie Healthchecks: Form trägt die Bedeutung mit (nie nur Farbe) */
+.tk-light { width: 16px; height: 16px; flex-shrink: 0; background: var(--tk-grey); clip-path: inset(2px); }
+.tk-light.is-green { background: var(--tk-green); clip-path: circle(7px at 50% 50%); }
+.tk-light.is-amber { background: var(--tk-amber); clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%); }
+.tk-light.is-red { background: var(--tk-red); clip-path: polygon(50% 3%, 100% 94%, 0 94%); }
 .tk-summary { margin-left: auto; font-size: 12px; font-weight: 400; color: var(--tk-muted); white-space: nowrap; }
 .tk-chevron { color: var(--tk-muted); flex-shrink: 0; transition: transform .15s ease; }
 

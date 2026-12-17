@@ -64,7 +64,7 @@ neue Task nur unter „Alle“. Mit der Datenbank allein fehlt das +.
 
 ```toml
 # pyproject.toml – Version festnageln; das Archiv braucht kein git im Docker-Image
-dependencies = ["django-tasks @ https://github.com/torbenpe/django-tasks/archive/refs/tags/v0.5.0.tar.gz"]
+dependencies = ["django-tasks @ https://github.com/torbenpe/django-tasks/archive/refs/tags/v0.5.1.tar.gz"]
 ```
 
 ```python
