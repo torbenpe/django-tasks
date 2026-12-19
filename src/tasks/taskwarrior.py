@@ -110,6 +110,16 @@ def done(command, uuid, timeout=10):
     return task.get("description", "")
 
 
+def delete(command, uuid, timeout=10):
+    """Löscht einen offenen Task (`task <uuid> delete`). Gibt seine Beschreibung zurück.
+
+    Von einem wiederkehrenden Task geht nur dieser eine Termin weg, die übrigen bleiben.
+    """
+    task = _pending(command, uuid, timeout)
+    _run(command, ["rc.recurrence.confirmation=no", uuid, "delete"], timeout, "task delete")
+    return task.get("description", "")
+
+
 # --- Neuer Task ------------------------------------------------------------------------------------
 
 DESCRIPTION_MAX = 300
@@ -156,6 +166,82 @@ def _valid_date(text):
     except ValueError:
         return False
     return True
+
+
+def edit_fields(task, tzinfo):
+    """Felder eines Tasks aus `task export` so, wie sie im Formular stehen (Fälligkeit als JJJJ-MM-TT in
+    der Ortszeit `tzinfo`)."""
+    due = parse_date(task.get("due"))
+    return {
+        "description": task.get("description") or "",
+        "project": task.get("project") or "",
+        "tags": sorted(task.get("tags") or []),
+        "priority": task.get("priority") or "",
+        "due": due.astimezone(tzinfo).strftime("%Y-%m-%d") if due else "",
+    }
+
+
+def changed_fields(fields, current):
+    """Nur die Felder, die sich gegenüber `current` (siehe `edit_fields`) ändern."""
+    changed = {}
+    for key, old in current.items():
+        new = fields.get(key)
+        if new is None:
+            new = [] if key == "tags" else ""
+        if isinstance(new, list) and isinstance(old, list):
+            same = set(map(str, new)) == set(old)
+        else:
+            same = new == old
+        if not same:
+            changed[key] = new
+    return changed
+
+
+def edit_errors(fields, current):
+    """Wie `new_task_errors`, aber nur für geänderte Felder: Im Terminal geht mehr als hier (etwa Projekte
+    mit Leerzeichen). Was schon so dasteht, darf bleiben."""
+    changed = changed_fields(fields, current)
+    return {key: message for key, message in new_task_errors(fields).items() if key in changed}
+
+
+def modify(command, uuid, fields, now, timeout=10):
+    """Ändert einen offenen Task (`task <uuid> modify`), und zwar nur, was anders ist. `fields` wie bei `add`,
+    ein leeres Feld löscht die Angabe. Gibt die Beschreibung zurück.
+
+    Ein neuer Tag behält die Uhrzeit der alten Fälligkeit. `now` muss in der Ortszeit sein (wie bei `snooze`).
+    """
+    task = _pending(command, uuid, timeout)
+    current = edit_fields(task, now.tzinfo)
+    if errors := edit_errors(fields, current):
+        key, message = next(iter(errors.items()))
+        raise TaskError(f"ungültige Angabe ({key}: {message})")
+    changed = changed_fields(fields, current)
+    if not changed:
+        return current["description"]
+    args = []
+    if "project" in changed:
+        args.append(f"project:{changed['project']}")
+    if "tags" in changed:
+        args.extend(f"+{tag}" for tag in changed["tags"] if tag not in current["tags"])
+        args.extend(f"-{tag}" for tag in current["tags"] if tag not in changed["tags"])
+    if "priority" in changed:
+        args.append(f"priority:{changed['priority']}")
+    if "due" in changed:
+        args.append(f"due:{_moved_due(parse_date(task.get('due')), changed['due'], now)}")
+    if "description" in changed:
+        args.extend(["--", changed["description"].strip()])
+    _run(command, ["rc.recurrence.confirmation=no", uuid, "modify", *args], timeout, "task modify")
+    return changed.get("description", current["description"]).strip()
+
+
+def _moved_due(old, day, now):
+    """Wert für `due:` – der neue Tag mit der alten Uhrzeit; ohne alte Fälligkeit nur der Tag."""
+    if not day or old is None:
+        return day
+    target = datetime.combine(datetime.strptime(day, "%Y-%m-%d").date(), old.astimezone(now.tzinfo).time())
+    # Ortszeit am neuen Tag, siehe snoozed_due
+    target = target.replace(tzinfo=now.tzinfo) if isinstance(now.tzinfo, ZoneInfo) else target.astimezone()
+    return target.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
 
 
 def add(command, fields, timeout=10):

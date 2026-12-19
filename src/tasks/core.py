@@ -341,6 +341,38 @@ def add_task(fields):
     )
 
 
+def edit_values(task):
+    """Felder eines Tasks aus `load()` so, wie sie im Formular stehen (Tags als Liste)."""
+    due = timezone.localtime(task["due"]).strftime("%Y-%m-%d") if task["due"] else ""
+    return {"description": task["description"], "project": task["project"], "tags": list(task["tags"]),
+            "priority": task["priority"], "due": due}
+
+
+def parse_edit(data, task):
+    """Formular → (Felder für `modify_task`, Fehler je Feld). Geprüft wird nur, was sich gegenüber `task`
+    (aus `load()`) ändert."""
+    fields, _ = parse_new(data)
+    return fields, taskwarrior.edit_errors(fields, edit_values(task))
+
+
+def modify_task(uuid, fields):
+    """Task ändern (`fields` aus `parse_edit`). Gibt seine Beschreibung zurück."""
+    return _change(
+        lambda command, timeout: taskwarrior.modify(command, uuid, fields, timezone.localtime(), timeout=timeout),
+        f"/tasks/{uuid}/modify", fields,
+        lambda answer: str(answer.get("description") or ""),
+    )
+
+
+def delete_task(uuid):
+    """Task löschen (`task <uuid> delete`). Gibt seine Beschreibung zurück."""
+    return _change(
+        lambda command, timeout: taskwarrior.delete(command, uuid, timeout=timeout),
+        f"/tasks/{uuid}/delete", {},
+        lambda answer: str(answer.get("description") or ""),
+    )
+
+
 def can_write(source):
     return source in (SOURCE_CLI, SOURCE_BRIDGE)
 

@@ -1,18 +1,20 @@
 """Tasks-Brücke: ein kleiner HTTP-Dienst auf dem Mac, damit Django im Container Taskwarrior nutzen kann.
 
 Im Linux-Container läuft das Mac-Programm `task` nicht, und `~/.task` ist dort nur lesend eingebunden.
-Die Brücke läuft deshalb auf dem Mac, als der angemeldete Benutzer, und kann genau vier Dinge:
+Die Brücke läuft deshalb auf dem Mac, als der angemeldete Benutzer, und kann genau sechs Dinge:
 
     GET  /tasks                    offene Tasks wie `task status:pending export`
     POST /tasks                    Task anlegen, Body {"description": …, "project": …, "tags": […],
                                    "priority": …, "due": "JJJJ-MM-TT"}
     POST /tasks/<uuid>/snooze      Fälligkeit verschieben, Body {"days": 7}
     POST /tasks/<uuid>/done        Task abhaken
+    POST /tasks/<uuid>/modify      Task ändern, Body wie beim Anlegen (alle Felder, leer = löschen)
+    POST /tasks/<uuid>/delete      Task löschen
 
-Sonst nichts – keine beliebigen Befehle, kein Löschen, kein Ändern anderer Felder.
+Sonst nichts – keine beliebigen Befehle, keine anderen Felder.
 
 Sie hört nur auf 127.0.0.1 und verlangt einen Schlüssel (Header `Authorization: Bearer …`). Ohne ihn
-könnte jede Webseite im Browser des Macs per fetch() Tasks verschieben oder abhaken. Den Schlüssel legt sie beim
+könnte jede Webseite im Browser des Macs per fetch() Tasks ändern oder löschen. Den Schlüssel legt sie beim
 ersten Start selbst an (nur für den Benutzer lesbar); Django liest ihn aus derselben Datei – im
 Container über einen eingebundenen Ordner. So muss niemand einen Schlüssel von Hand übertragen.
 
@@ -37,7 +39,7 @@ from . import taskwarrior
 
 DEFAULT_PORT = 8504
 BODY_MAX = 8192  # reicht für 300 Zeichen Beschreibung, auch als \uXXXX
-_TASK_PATH = re.compile(r"/tasks/([0-9a-f-]{36})/(snooze|done)")
+_TASK_PATH = re.compile(r"/tasks/([0-9a-f-]{36})/(snooze|done|modify|delete)")
 
 
 def read_key(path):
@@ -94,6 +96,15 @@ class Handler(BaseHTTPRequestHandler):
                 if action == "done":
                     with self.lock:
                         description = taskwarrior.done(self.task_command, uuid)
+                    return self._reply(200, {"description": description})
+                if action == "delete":
+                    with self.lock:
+                        description = taskwarrior.delete(self.task_command, uuid)
+                    return self._reply(200, {"description": description})
+                if action == "modify":
+                    fields = self._body()
+                    with self.lock:
+                        description = taskwarrior.modify(self.task_command, uuid, fields, datetime.now().astimezone())
                     return self._reply(200, {"description": description})
                 days = self._body().get("days")
                 with self.lock:

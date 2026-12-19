@@ -60,11 +60,22 @@ wie `project:x` oder `+tag` aussieht, bleibt also Text. Projekt und Tags erlaube
 (Projekt auch `.`); bei falschen Angaben bleibt das Formular mit den Eingaben offen. Ohne Fälligkeit erscheint der
 neue Task nur unter „Alle“. Mit der Datenbank allein fehlt das +.
 
+## Ändern und Löschen
+
+Die Kachel selbst kann das nicht. Wer eine eigene Seite baut, nimmt aus `tasks.core`:
+
+- `modify_task(uuid, fields)` mit den Feldern aus `parse_edit(request.POST, task)`. Geändert wird nur, was anders ist
+  (`task <uuid> modify …`), ein leeres Feld löscht die Angabe. Ein neuer Tag behält die Uhrzeit der alten Fälligkeit.
+  Geprüft werden nur geänderte Felder: Ein im Terminal vergebenes Projekt mit Leerzeichen darf bleiben.
+- `delete_task(uuid)` ruft `task <uuid> delete` auf. Rückgängig macht das `task undo`.
+
+Beides gilt bei wiederkehrenden Tasks nur für diesen einen Termin. Über die Brücke geht es ab Version 0.6.0 der Brücke.
+
 ## Einbauen
 
 ```toml
 # pyproject.toml – Version festnageln; das Archiv braucht kein git im Docker-Image
-dependencies = ["django-tasks @ https://github.com/torbenpe/django-tasks/archive/refs/tags/v0.5.1.tar.gz"]
+dependencies = ["django-tasks @ https://github.com/torbenpe/django-tasks/archive/refs/tags/v0.6.0.tar.gz"]
 ```
 
 ```python
@@ -88,8 +99,8 @@ ein Skript für `data-collapse` (etwa aus django-routinen), dieses weglassen (so
 
 ### Im Container (OrbStack/Docker): Tasks-Brücke
 
-Die Brücke läuft auf dem Mac (als LaunchAgent) und kann genau vier Dinge: offene Tasks liefern, eine
-Fälligkeit verschieben, einen Task abhaken und einen anlegen. Sie hört nur auf 127.0.0.1 und verlangt einen Schlüssel, den sie beim ersten Start
+Die Brücke läuft auf dem Mac (als LaunchAgent) und kann genau sechs Dinge: offene Tasks liefern, eine
+Fälligkeit verschieben, einen Task abhaken, anlegen, ändern und löschen. Sie hört nur auf 127.0.0.1 und verlangt einen Schlüssel, den sie beim ersten Start
 selbst anlegt (Rechte 600). Django liest ihn aus derselben Datei – den Ordner dafür in den Container
 einbinden.
 
@@ -132,7 +143,7 @@ lesend“.
 | `TASKS_TIMEOUT` | `10` | Sekunden, die `task` oder die Brücke höchstens brauchen |
 
 `task` läuft mit `rc.gc=off` (das Anzeigen nummeriert die IDs nicht um); `task export` zusätzlich mit
-`rc.hooks=off`, `task modify`, `task done` und `task add` mit den eigenen Hooks.
+`rc.hooks=off`, `task modify`, `task done`, `task delete` und `task add` mit den eigenen Hooks.
 Die Kachel hat keinen Zugriffsschutz; den muss das Projekt mitbringen.
 
 ## Kachel

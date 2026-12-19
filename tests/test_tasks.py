@@ -60,7 +60,7 @@ class Sandbox(SimpleTestCase):
             # task add: Argumente je Zeile festhalten (Beschreibung mit Leerzeichen bleibt ein Argument)
             'case "$*" in *" add "*) '
             f'printf "%s\\n" "$@" > "{self.dir}/add.txt"; echo "Created task 7."; exit 0;; esac\n'
-            'case "$*" in *" modify "*|*" done") '
+            'case "$*" in *" modify "*|*" done"|*" delete") '
             f'echo "$@" >> "{self.dir}/modify.txt"; exit 0;; esac\n'
             f'echo "$@" > "{self.dir}/args.txt"\n'
             f'cat "{self.dir}/out.json"\n'
@@ -419,6 +419,73 @@ class AddCliTests(Sandbox):
                 self.assertTrue(taskwarrior.new_task_errors({**ok, **bad}))
 
 
+class EditTests(Sandbox):
+    """U("b"): fällig am 21. Nov. 2026, 0 Uhr in Berlin, projekt-a, +kunde +buero, H."""
+
+    def setUp(self):
+        super().setUp()
+        self.fake_task(json.dumps(CLI_EXPORT))
+        self.task = next(t for t in core.load(NOW)[0] if t["uuid"] == U("b"))
+
+    def form(self, **changes):
+        values = core.edit_values(self.task)
+        return {**values, "tags": " ".join(values["tags"]), **changes}
+
+    def edit(self, **changes):
+        fields, errors = core.parse_edit(self.form(**changes), self.task)
+        self.assertEqual(errors, {})
+        core.modify_task(U("b"), fields)
+        args = self.modified()
+        return args[args.index("modify") + 1:] if args else []
+
+    def test_values_for_form(self):
+        self.assertEqual(core.edit_values(self.task), {
+            "description": "Überfällig", "project": "projekt-a", "tags": ["buero", "kunde"], "priority": "H", "due": "2026-11-21"})
+
+    def test_unchanged_runs_nothing(self):
+        self.assertEqual(self.edit(), [])
+
+    def test_only_changes_are_sent(self):
+        self.assertEqual(self.edit(project="neu", tags="kunde, mac"), ["project:neu", "+mac", "-buero"])
+
+    def test_empty_fields_clear(self):
+        self.assertEqual(self.edit(project="", tags="", priority="", due=""),
+                         ["project:", "-buero", "-kunde", "priority:", "due:"])
+
+    def test_description_stays_text(self):
+        self.assertEqual(self.edit(description="project:x +tag"), ["--", "project:x", "+tag"])
+
+    def test_new_day_keeps_time(self):
+        self.task = next(t for t in core.load(NOW)[0] if t["uuid"] == U("c"))  # 17 Uhr in Berlin
+        fields, _ = core.parse_edit(self.form(due="2027-07-01"), self.task)
+        core.modify_task(U("c"), fields)
+        self.assertEqual(self.modified()[-1], "due:20270701T150000Z")  # 17 Uhr Sommerzeit
+
+    def test_first_due_date(self):
+        self.task = next(t for t in core.load(NOW)[0] if t["uuid"] == U("a"))
+        fields, _ = core.parse_edit(self.form(due="2027-01-04"), self.task)
+        core.modify_task(U("a"), fields)
+        self.assertEqual(self.modified()[-1], "due:2027-01-04")
+
+    def test_only_changed_fields_are_checked(self):
+        self.task["project"] = "Haus und Garten"
+        self.assertEqual(core.parse_edit(self.form(priority="L"), self.task)[1], {})
+        self.assertEqual(core.parse_edit(self.form(project="a b"), self.task)[1], {"project": "ungültiges Zeichen"})
+        self.assertEqual(core.parse_edit(self.form(description=" "), self.task)[1], {"description": "fehlt"})
+
+    def test_unknown_task(self):
+        self.fake_task("[]")
+        with self.assertRaisesMessage(core.SourceError, "nicht gefunden"):
+            core.modify_task(U("b"), core.parse_edit(self.form(project="x"), self.task)[0])
+        with self.assertRaisesMessage(core.SourceError, "nicht gefunden"):
+            core.delete_task(U("b"))
+        self.assertEqual(self.modified(), [])
+
+    def test_delete(self):
+        self.assertEqual(core.delete_task(U("b")), "Überfällig")
+        self.assertEqual(self.modified()[-3:], ["rc.recurrence.confirmation=no", U("b"), "delete"])
+
+
 class ReadOnlyTests(Sandbox):
     def test_db_only_has_no_button_and_refuses(self):
         self.fake_db({U("b"): {"description": "Überfällig", "status": "pending", "due": epoch("2026-11-20T23:00:00")}})
@@ -471,6 +538,20 @@ class BridgeTests(Sandbox):
         self.assertEqual(args[args.index("add"):], ["add", "+mac", "--", "Über die Brücke – äöü"])
         self.assertContains(response, "Angelegt: 7 Über die Brücke – äöü")
 
+    def test_edit_and_delete_through_bridge(self):
+        task = next(t for t in core.load(NOW)[0] if t["uuid"] == U("b"))
+        values = core.edit_values(task)
+        fields, _ = core.parse_edit({**values, "tags": "kunde", "description": "Neu – äöü"}, task)
+        self.assertEqual(core.modify_task(U("b"), fields), "Neu – äöü")
+        self.assertEqual(self.modified()[-6:], ["modify", "-buero", "--", "Neu", "–", "äöü"])
+        self.assertEqual(core.delete_task(U("b")), "Überfällig")
+        self.assertEqual(self.modified()[-2:], [U("b"), "delete"])
+
+    def test_bridge_rejects_bad_change(self):
+        with self.assertRaisesMessage(core.SourceError, "ungültige Angabe (project"):
+            core.modify_task(U("b"), {"description": "x", "project": "a b", "tags": [], "priority": "", "due": ""})
+        self.assertEqual(self.modified(), [])
+
     def test_bridge_rejects_bad_new_task(self):
         key = self.key_file.read_text().strip()
         body = json.dumps({"description": "x", "project": "a b"}).encode()
@@ -494,6 +575,7 @@ class BridgeTests(Sandbox):
     def test_only_known_paths(self):
         key = self.key_file.read_text().strip()
         for method, path in (("POST", "/tasks/neu"), ("GET", "/tasks/add"), ("GET", f"/tasks/{U('b')}/snooze"), ("GET", f"/tasks/{U('b')}/done"),
+                             ("GET", f"/tasks/{U('b')}/delete"), ("POST", f"/tasks/{U('b')}/undo"),
                              ("POST", "/tasks/x/delete")):
             request = urllib.request.Request(self.url + path, method=method, data=b"{}" if method == "POST" else None,
                                              headers={"Authorization": f"Bearer {key}"})
