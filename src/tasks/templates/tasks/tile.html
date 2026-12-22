@@ -44,17 +44,21 @@
           </select>
         </label>
       </div>
+      <label class="tk-field">
+        <span>Tags{% if e.errors.tags %} <em class="tk-field-error">– {{ e.errors.tags }}</em>{% endif %}</span>
+        <input name="tags" value="{{ e.values.tags }}" autocomplete="off" autocapitalize="none" placeholder="kunde buero"{% if e.errors.tags %} aria-invalid="true"{% endif %}>
+      </label>
       <div class="tk-pair">
         <label class="tk-field">
-          <span>Tags{% if e.errors.tags %} <em class="tk-field-error">– {{ e.errors.tags }}</em>{% endif %}</span>
-          <input name="tags" value="{{ e.values.tags }}" autocomplete="off" autocapitalize="none" placeholder="kunde buero"{% if e.errors.tags %} aria-invalid="true"{% endif %}>
+          <span>Wunschdatum{% if e.errors.scheduled %} <em class="tk-field-error">– {{ e.errors.scheduled }}</em>{% endif %}</span>
+          <input type="date" name="scheduled" value="{{ e.values.scheduled }}"{% if e.errors.scheduled %} aria-invalid="true"{% endif %}>
         </label>
         <label class="tk-field">
-          <span>Fällig{% if e.errors.due %} <em class="tk-field-error">– {{ e.errors.due }}</em>{% endif %}</span>
+          <span>Deadline{% if e.errors.due %} <em class="tk-field-error">– {{ e.errors.due }}</em>{% endif %}</span>
           <input type="date" name="due" value="{{ e.values.due }}"{% if e.errors.due %} aria-invalid="true"{% endif %}>
         </label>
       </div>
-      <p class="tk-hint">Tags mit Leerzeichen trennen. Ohne Fälligkeit erscheint der Task nur unter „Alle“.</p>
+      <p class="tk-hint">Tags mit Leerzeichen trennen. Ohne Datum erscheint der Task nur unter „Alle“.</p>
 
       <div class="tk-form-actions">
         <span class="tk-spacer"></span>
@@ -87,24 +91,25 @@
           <span class="tk-id">{{ item.id|default:"·" }}</span>
           <div class="tk-main">
             <span class="tk-name" title="{{ item.name }}">{{ item.name }}</span>
-            {% if item.meta or item.label or item.priority or item.active %}
+            {% if item.meta or item.label or item.wish_label or item.priority or item.active %}
               <div class="tk-line">
                 {% if item.priority %}<span class="tk-prio is-{{ item.priority|lower }}" title="Priorität {{ item.priority_label }}">{{ item.priority }}</span>{% endif %}
                 {% if item.active %}<span class="tk-active">läuft</span>{% endif %}
                 <span class="tk-meta">{{ item.meta }}</span>
+                {% if item.wish_label and item.kind == "ok" %}<span class="tk-wish">{{ item.wish_label }}</span>{% endif %}
                 {% if item.label %}<span class="tk-label">{{ item.label }}</span>{% endif %}
               </div>
             {% endif %}
           </div>
           {% if tile.can_write %}
             <div class="tk-actions">
-              {% if item.has_due %}
+              {% if item.can_snooze %}
                 <form method="post" action="{% url 'tasks:snooze' item.uuid %}"
                       hx-post="{% url 'tasks:snooze' item.uuid %}" hx-target="closest .tk-tile" hx-swap="outerHTML">
                   {% csrf_token %}
                   {% if tile.show_all %}<input type="hidden" name="all" value="1">{% endif %}
                   <button type="submit" class="tk-snooze" aria-label="{{ item.name }} um {{ tile.snooze_days }} Tage verschieben"
-                          title="Fälligkeit um {{ tile.snooze_days }} Tage verschieben">
+                          title="Um {{ tile.snooze_days }} Tage verschieben">
                     <svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="13" r="8"></circle><path d="M12 9v4l2.5 2"></path><path d="M5 3L2 6M19 3l3 3"></path></svg>
                     <span>+{{ tile.snooze_days }}</span>
                   </button>

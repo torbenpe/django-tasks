@@ -229,7 +229,8 @@ class MissingTests(Sandbox):
 
 
 class ViewTests(Sandbox):
-    def test_tile_renders_items_and_polls(self):
+    @mock.patch("django.utils.timezone.now", return_value=NOW)
+    def test_tile_renders_items_and_polls(self, _now):
         self.fake_task(json.dumps(CLI_EXPORT))
         response = self.client.get(reverse("tasks:tile"))
         self.assertContains(response, "Überfällig")
@@ -327,7 +328,8 @@ class DoneCliTests(Sandbox):
         self.assertEqual(self.modified()[-2:], [U("b"), "done"])
         self.assertContains(response, "Erledigt: Überfällig")
 
-    def test_button_for_every_task(self):
+    @mock.patch("django.utils.timezone.now", return_value=NOW)  # sonst wartet „Wartet noch“ nicht mehr
+    def test_button_for_every_task(self, _now):
         self.fake_task(json.dumps(CLI_EXPORT))
         response = self.client.get(reverse("tasks:tile"), {"all": "1"})
         self.assertContains(response, 'class="tk-check"', count=5)  # auch a ohne Fälligkeit
@@ -389,7 +391,7 @@ class AddCliTests(Sandbox):
         self.fake_task(json.dumps(CLI_EXPORT))
         response = self.post(description=" ", project="zwei worte", tags="a:b", priority="X", due="2026-02-30")
         for text in ("Beschreibung <em class=\"tk-field-error\">– fehlt", "Projekt <em", "Tags <em",
-                     "Priorität <em", "Fällig <em", 'value="zwei worte"'):
+                     "Priorität <em", "Deadline <em", 'value="zwei worte"'):
             self.assertContains(response, text)
         self.assertEqual(self.added(), [])
 
@@ -440,7 +442,8 @@ class EditTests(Sandbox):
 
     def test_values_for_form(self):
         self.assertEqual(core.edit_values(self.task), {
-            "description": "Überfällig", "project": "projekt-a", "tags": ["buero", "kunde"], "priority": "H", "due": "2026-11-21"})
+            "description": "Überfällig", "project": "projekt-a", "tags": ["buero", "kunde"], "priority": "H",
+            "scheduled": "", "due": "2026-11-21"})
 
     def test_unchanged_runs_nothing(self):
         self.assertEqual(self.edit(), [])
@@ -484,6 +487,73 @@ class EditTests(Sandbox):
     def test_delete(self):
         self.assertEqual(core.delete_task(U("b")), "Überfällig")
         self.assertEqual(self.modified()[-3:], ["rc.recurrence.confirmation=no", U("b"), "delete"])
+
+
+WISH_EXPORT = [
+    {"id": 1, "uuid": U("a"), "description": "Nur Wunsch", "scheduled": "20261126T230000Z", "status": "pending", "urgency": 5},
+    {"id": 2, "uuid": U("b"), "description": "Beides", "scheduled": "20261123T230000Z", "due": "20261209T230000Z",
+     "status": "pending", "urgency": 4},
+    {"id": 3, "uuid": U("c"), "description": "Knapp", "scheduled": "20261125T230000Z", "due": "20261127T230000Z",
+     "status": "pending", "urgency": 3},
+    {"id": 4, "uuid": U("d"), "description": "Später", "scheduled": "20261209T230000Z", "status": "pending", "urgency": 2},
+]
+
+
+@mock.patch("django.utils.timezone.now", return_value=NOW)
+class WishDateTests(Sandbox):
+    """Wunschdatum (`scheduled`) neben der Deadline (`due`)."""
+
+    def setUp(self):
+        super().setUp()
+        self.fake_task(json.dumps(WISH_EXPORT))
+
+    def task(self, letter):
+        return next(t for t in core.load(NOW)[0] if t["uuid"] == U(letter))
+
+    def test_wish_lists_task_but_is_never_overdue(self, _now):
+        tile = core.get_tile(show_all=True, now=NOW)
+        self.assertEqual([(i["kind"], i["wish_label"], i["label"], i["soon"], i["can_snooze"]) for i in tile["items"]], [
+            ("ok", "Wunsch Fr, 27. Nov", "", False, True),
+            ("ok", "Wunsch vor 1 Tag", "fällig Do, 10. Dez", True, True),
+            ("ok", "Wunsch morgen", "fällig Sa, 28. Nov", True, False),  # +7 läge nach der Deadline
+            ("ok", "Wunsch Do, 10. Dez", "", False, True),
+        ])
+        self.assertEqual(tile["status"], "green")
+        self.assertContains(self.client.get(reverse("tasks:tile")), "Wunsch vor 1 Tag")
+
+    def test_snooze_moves_wish_and_keeps_deadline(self, _now):
+        core.snooze_task(U("b"))
+        self.assertEqual(self.modified()[-2:], ["modify", "scheduled:20261201T230000Z"])
+
+    def test_snooze_never_passes_deadline(self, _now):
+        with self.assertRaisesMessage(core.SourceError, "nach der Deadline"):
+            core.snooze_task(U("c"))
+        self.assertEqual(self.modified(), [])
+
+    def test_add_with_both_dates(self, _now):
+        data = {"description": "x", "scheduled": "2026-12-01", "due": "2026-12-03"}
+        self.client.post(reverse("tasks:add"), data, HTTP_HX_REQUEST="true")
+        self.assertEqual(self.added()[-4:], ["scheduled:2026-12-01", "due:2026-12-03", "--", "x"])
+
+    def test_wish_after_deadline_is_rejected(self, _now):
+        data = {"description": "x", "scheduled": "2026-12-04", "due": "2026-12-03"}
+        self.assertEqual(core.parse_new(data)[1], {"scheduled": "liegt nach der Deadline"})
+        self.assertEqual(core.parse_new({**data, "due": "2026-12-04"})[1], {})
+        self.assertEqual(core.parse_new({**data, "due": "morgen"})[1], {"due": "kein Datum"})
+
+    def test_edit_checks_order_when_only_deadline_changes(self, _now):
+        task = self.task("b")
+        form = {**core.edit_values(task), "tags": ""}
+        self.assertEqual(core.parse_edit({**form, "due": "2026-11-20"}, task)[1], {"scheduled": "liegt nach der Deadline"})
+        fields, errors = core.parse_edit({**form, "scheduled": ""}, task)
+        self.assertEqual(errors, {})
+        core.modify_task(U("b"), fields)
+        self.assertEqual(self.modified()[-1], "scheduled:")
+
+    def test_caller_without_wish_date_keeps_it(self, _now):
+        fields = {key: value for key, value in core.edit_values(self.task("b")).items() if key != "scheduled"}
+        core.modify_task(U("b"), {**fields, "priority": "H"})
+        self.assertEqual(self.modified()[-2:], ["modify", "priority:H"])
 
 
 class ReadOnlyTests(Sandbox):

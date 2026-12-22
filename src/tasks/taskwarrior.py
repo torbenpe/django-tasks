@@ -89,18 +89,30 @@ def _pending(command, uuid, timeout):
 
 
 def snooze(command, uuid, days, now, timeout=10):
-    """Verschiebt die Fälligkeit eines offenen Tasks. Gibt die neue Fälligkeit (UTC) zurück."""
+    """Verschiebt einen offenen Task und gibt das neue Datum (UTC) zurück: das Wunschdatum, sonst die Deadline.
+
+    Steht beides da, bleibt die Deadline fest; über sie hinaus geht es nicht."""
     if not UUID_RE.fullmatch(uuid or ""):
         raise TaskError("ungültige Task-Kennung")
     if not isinstance(days, int) or isinstance(days, bool) or not 1 <= days <= SNOOZE_DAYS_MAX:
         raise TaskError(f"Snooze nur um 1–{SNOOZE_DAYS_MAX} Tage")
     task = _pending(command, uuid, timeout)
-    due = parse_date(task.get("due"))
-    if due is None:
+    due, wish = parse_date(task.get("due")), parse_date(task.get("scheduled"))
+    if due is None and wish is None:
         raise TaskError("Task hat kein Fälligkeitsdatum")
-    new_due = snoozed_due(due, days, now)
-    _run(command, [uuid, "modify", f"due:{new_due.strftime('%Y%m%dT%H%M%SZ')}"], timeout, "task modify")
-    return new_due
+    if not can_snooze(wish, due, days, now):
+        raise TaskError("Wunschdatum läge nach der Deadline")
+    new_date = snoozed_due(wish or due, days, now)
+    field = "scheduled" if wish else "due"
+    _run(command, [uuid, "modify", f"{field}:{new_date.strftime('%Y%m%dT%H%M%SZ')}"], timeout, "task modify")
+    return new_date
+
+
+def can_snooze(wish, due, days, now):
+    """Lässt sich der Task um `days` Tage verschieben, ohne dass das Wunschdatum nach der Deadline läge?"""
+    if wish and due:
+        return snoozed_due(wish, days, now).astimezone(now.tzinfo).date() <= due.astimezone(now.tzinfo).date()
+    return bool(wish or due)
 
 
 def done(command, uuid, timeout=10):
@@ -129,13 +141,14 @@ PRIORITIES = ("", "H", "M", "L")
 # Bewusst eng: Leerzeichen, Doppelpunkte oder Klammern würde `task` als eigene Argumente oder Filter lesen
 PROJECT_RE = re.compile(r"\w[\w.\-]*")
 TAG_RE = re.compile(r"\w[\w\-]*")
+DATE_FIELDS = ("scheduled", "due")  # Wunschdatum und Deadline, so heißen sie in Taskwarrior
 DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _CREATED_RE = re.compile(r"Created task (\d+)")
 
 
 def new_task_errors(fields):
-    """Fehler je Feld (leer = in Ordnung). `fields`: description, project, tags (Liste), priority, due
-    (JJJJ-MM-TT oder leer). Prüft auch die Brücke, damit sie nur Taskwarrior-taugliche Werte weitergibt."""
+    """Fehler je Feld (leer = in Ordnung). `fields`: description, project, tags (Liste), priority,
+    scheduled (Wunschdatum) und due (Deadline), beide JJJJ-MM-TT oder leer. Prüft auch die Brücke, damit sie nur Taskwarrior-taugliche Werte weitergibt."""
     errors = {}
     description = fields.get("description")
     if not isinstance(description, str) or not description.strip():
@@ -152,9 +165,13 @@ def new_task_errors(fields):
         errors["tags"] = f"höchstens {TAGS_MAX}"
     if (fields.get("priority") or "") not in PRIORITIES:
         errors["priority"] = "H, M, L oder keine"
-    due = fields.get("due") or ""
-    if not isinstance(due, str) or (due and not _valid_date(due)):
-        errors["due"] = "kein Datum"
+    for key in DATE_FIELDS:
+        value = fields.get(key) or ""
+        if not isinstance(value, str) or (value and not _valid_date(value)):
+            errors[key] = "kein Datum"
+    wish, due = fields.get("scheduled"), fields.get("due")
+    if wish and due and not errors.keys() & set(DATE_FIELDS) and wish > due:  # JJJJ-MM-TT: Text sortiert richtig
+        errors["scheduled"] = "liegt nach der Deadline"
     return errors
 
 
@@ -169,15 +186,15 @@ def _valid_date(text):
 
 
 def edit_fields(task, tzinfo):
-    """Felder eines Tasks aus `task export` so, wie sie im Formular stehen (Fälligkeit als JJJJ-MM-TT in
+    """Felder eines Tasks aus `task export` so, wie sie im Formular stehen (Daten als JJJJ-MM-TT in
     der Ortszeit `tzinfo`)."""
-    due = parse_date(task.get("due"))
+    dates = {key: parse_date(task.get(key)) for key in DATE_FIELDS}
     return {
         "description": task.get("description") or "",
         "project": task.get("project") or "",
         "tags": sorted(task.get("tags") or []),
         "priority": task.get("priority") or "",
-        "due": due.astimezone(tzinfo).strftime("%Y-%m-%d") if due else "",
+        **{key: day.astimezone(tzinfo).strftime("%Y-%m-%d") if day else "" for key, day in dates.items()},
     }
 
 
@@ -185,6 +202,8 @@ def changed_fields(fields, current):
     """Nur die Felder, die sich gegenüber `current` (siehe `edit_fields`) ändern."""
     changed = {}
     for key, old in current.items():
+        if key == "scheduled" and key not in fields:
+            continue  # ein Aufrufer vor 0.7.0 kennt das Wunschdatum nicht und darf es nicht löschen
         new = fields.get(key)
         if new is None:
             new = [] if key == "tags" else ""
@@ -201,6 +220,8 @@ def edit_errors(fields, current):
     """Wie `new_task_errors`, aber nur für geänderte Felder: Im Terminal geht mehr als hier (etwa Projekte
     mit Leerzeichen). Was schon so dasteht, darf bleiben."""
     changed = changed_fields(fields, current)
+    if "due" in changed:
+        changed.setdefault("scheduled", None)  # eine frühere Deadline kann vor dem alten Wunschdatum liegen
     return {key: message for key, message in new_task_errors(fields).items() if key in changed}
 
 
@@ -208,7 +229,7 @@ def modify(command, uuid, fields, now, timeout=10):
     """Ändert einen offenen Task (`task <uuid> modify`), und zwar nur, was anders ist. `fields` wie bei `add`,
     ein leeres Feld löscht die Angabe. Gibt die Beschreibung zurück.
 
-    Ein neuer Tag behält die Uhrzeit der alten Fälligkeit. `now` muss in der Ortszeit sein (wie bei `snooze`).
+    Ein neuer Tag behält die Uhrzeit des alten Datums. `now` muss in der Ortszeit sein (wie bei `snooze`).
     """
     task = _pending(command, uuid, timeout)
     current = edit_fields(task, now.tzinfo)
@@ -226,16 +247,17 @@ def modify(command, uuid, fields, now, timeout=10):
         args.extend(f"-{tag}" for tag in current["tags"] if tag not in changed["tags"])
     if "priority" in changed:
         args.append(f"priority:{changed['priority']}")
-    if "due" in changed:
-        args.append(f"due:{_moved_due(parse_date(task.get('due')), changed['due'], now)}")
+    for key in DATE_FIELDS:
+        if key in changed:
+            args.append(f"{key}:{_moved_date(parse_date(task.get(key)), changed[key], now)}")
     if "description" in changed:
         args.extend(["--", changed["description"].strip()])
     _run(command, ["rc.recurrence.confirmation=no", uuid, "modify", *args], timeout, "task modify")
     return changed.get("description", current["description"]).strip()
 
 
-def _moved_due(old, day, now):
-    """Wert für `due:` – der neue Tag mit der alten Uhrzeit; ohne alte Fälligkeit nur der Tag."""
+def _moved_date(old, day, now):
+    """Wert für `due:` und `scheduled:` – der neue Tag mit der alten Uhrzeit; ohne altes Datum nur der Tag."""
     if not day or old is None:
         return day
     target = datetime.combine(datetime.strptime(day, "%Y-%m-%d").date(), old.astimezone(now.tzinfo).time())
@@ -261,8 +283,7 @@ def add(command, fields, timeout=10):
     args.extend(f"+{tag}" for tag in fields.get("tags") or [])
     if fields.get("priority"):
         args.append(f"priority:{fields['priority']}")
-    if fields.get("due"):
-        args.append(f"due:{fields['due']}")
+    args.extend(f"{key}:{fields[key]}" for key in DATE_FIELDS if fields.get(key))
     out = _run(command, [*args, "--", description], timeout, "task add")
     match = _CREATED_RE.search(out)
     return (int(match.group(1)) if match else None), description

@@ -26,17 +26,29 @@ Mit `TASKS_SOURCE = "auto"` (Standard) in dieser Reihenfolge:
 
 Wartende Tasks (`wait` in der Zukunft) blendet die Kachel aus, wie `task next`.
 
+## Wunschdatum und Deadline
+
+Ein Task kann zwei Daten haben, beide freiwillig:
+
+- **Deadline** (`due`): bis dahin muss er erledigt sein. Nur sie macht einen Task fällig oder überfällig.
+- **Wunschdatum** (`scheduled`, seit 0.7.0): dann soll er erledigt sein. Ab `TASKS_DAYS_AHEAD` Tagen vorher steht er in der
+  Liste („Wunsch morgen“, „Wunsch vor 2 Tagen“), wird dadurch aber nie überfällig.
+
+Das Wunschdatum darf nicht nach der Deadline liegen.
+
 ## Snooze
 
-Der Button **+7** an jedem Task mit Fälligkeit verschiebt sie um `TASKS_SNOOZE_DAYS` Tage – gezählt ab dem
-späteren von Fälligkeit und heute, die Uhrzeit bleibt:
+Der Button **+7** verschiebt das Wunschdatum, ohne Wunschdatum die Deadline, um `TASKS_SNOOZE_DAYS` Tage – gezählt ab dem
+späteren von Datum und heute, die Uhrzeit bleibt:
 
 - überfällig seit 30 Tagen → fällig in 7 Tagen
 - heute fällig → in 7 Tagen
 - morgen fällig → in 8 Tagen
 
-Er ruft `task <uuid> modify due:…` auf – direkt, wenn `task` hier läuft, sonst über die Brücke. Mit der
-Datenbank allein (nur lesend) fehlt der Button. Tasks ohne Fälligkeit haben keinen.
+Stehen beide Daten da, bleibt die Deadline fest. Läge das Wunschdatum danach, fehlt der Button.
+
+Er ruft `task <uuid> modify scheduled:…` oder `due:…` auf – direkt, wenn `task` hier läuft, sonst über die Brücke. Mit der
+Datenbank allein (nur lesend) fehlt der Button. Tasks ohne Datum haben keinen.
 
 ## Abhaken
 
@@ -48,16 +60,16 @@ Tasks legt Taskwarrior dabei wie gewohnt neu an. Mit der Datenbank allein fehlt 
 
 Das **+** im Footer ersetzt die Liste durch ein Formular (wie bei den Routinen; solange es offen ist, lädt die Kachel
 nicht neu): Beschreibung (Pflicht, eine Zeile, höchstens 300 Zeichen), Projekt (vorhandene als Vorschlag),
-Priorität, Tags (mit Leerzeichen oder Komma getrennt, `+` davor erlaubt) und Fälligkeit (Datum; Taskwarrior setzt
+Priorität, Tags (mit Leerzeichen oder Komma getrennt, `+` davor erlaubt), Wunschdatum und Deadline (Taskwarrior setzt
 Mitternacht in der Ortszeit des Macs). „Anlegen“ ruft
 
 ```sh
-task add project:… +tag priority:H due:2026-12-03 -- Beschreibung
+task add project:… +tag priority:H scheduled:2026-12-01 due:2026-12-03 -- Beschreibung
 ```
 
 auf – direkt oder über die Brücke – und meldet „Angelegt: 14 Beschreibung“. Die Beschreibung steht hinter `--`, was darin
 wie `project:x` oder `+tag` aussieht, bleibt also Text. Projekt und Tags erlauben nur Buchstaben, Ziffern, `-`, `_`
-(Projekt auch `.`); bei falschen Angaben bleibt das Formular mit den Eingaben offen. Ohne Fälligkeit erscheint der
+(Projekt auch `.`); bei falschen Angaben bleibt das Formular mit den Eingaben offen. Ohne Datum erscheint der
 neue Task nur unter „Alle“. Mit der Datenbank allein fehlt das +.
 
 ## Ändern und Löschen
@@ -65,17 +77,17 @@ neue Task nur unter „Alle“. Mit der Datenbank allein fehlt das +.
 Die Kachel selbst kann das nicht. Wer eine eigene Seite baut, nimmt aus `tasks.core`:
 
 - `modify_task(uuid, fields)` mit den Feldern aus `parse_edit(request.POST, task)`. Geändert wird nur, was anders ist
-  (`task <uuid> modify …`), ein leeres Feld löscht die Angabe. Ein neuer Tag behält die Uhrzeit der alten Fälligkeit.
+  (`task <uuid> modify …`), ein leeres Feld löscht die Angabe. Ein neuer Tag behält die Uhrzeit des alten Datums.
   Geprüft werden nur geänderte Felder: Ein im Terminal vergebenes Projekt mit Leerzeichen darf bleiben.
 - `delete_task(uuid)` ruft `task <uuid> delete` auf. Rückgängig macht das `task undo`.
 
-Beides gilt bei wiederkehrenden Tasks nur für diesen einen Termin. Über die Brücke geht es ab Version 0.6.0 der Brücke.
+Beides gilt bei wiederkehrenden Tasks nur für diesen einen Termin. Über die Brücke geht es ab Version 0.6.0 der Brücke, das Wunschdatum ab 0.7.0.
 
 ## Einbauen
 
 ```toml
 # pyproject.toml – Version festnageln; das Archiv braucht kein git im Docker-Image
-dependencies = ["django-tasks @ https://github.com/torbenpe/django-tasks/archive/refs/tags/v0.6.0.tar.gz"]
+dependencies = ["django-tasks @ https://github.com/torbenpe/django-tasks/archive/refs/tags/v0.7.0.tar.gz"]
 ```
 
 ```python

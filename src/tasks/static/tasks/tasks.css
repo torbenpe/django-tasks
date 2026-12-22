@@ -75,6 +75,8 @@
 .tk-line { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 12px; line-height: 18px; color: var(--tk-muted); }
 .tk-meta { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tk-label { flex-shrink: 0; margin-left: auto; white-space: nowrap; }
+.tk-wish { flex-shrink: 0; margin-left: auto; white-space: nowrap; }
+.tk-wish + .tk-label { margin-left: 0; }
 .tk-item.is-due .tk-label { color: var(--tk-amber-text); font-weight: 600; }
 .tk-item.is-over .tk-label { color: var(--tk-red); font-weight: 600; }
 .tk-prio, .tk-active { flex-shrink: 0; padding: 0 5px; border-radius: 4px; font-size: 11px; line-height: 16px; font-weight: 600; background: var(--tk-soft); }

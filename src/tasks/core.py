@@ -124,6 +124,7 @@ def _from_cli(entry):
         "project": entry.get("project", ""),
         "tags": sorted(entry.get("tags") or []),
         "priority": entry.get("priority", ""),
+        "scheduled": taskwarrior.parse_date(entry.get("scheduled")),
         "due": taskwarrior.parse_date(entry.get("due")),
         "wait": taskwarrior.parse_date(entry.get("wait")),
         "entry": taskwarrior.parse_date(entry.get("entry")),
@@ -193,6 +194,7 @@ def _from_db(uuid, fields, task_id):
         "project": fields.get("project", ""),
         "tags": sorted(key[4:] for key in fields if key.startswith("tag_")),
         "priority": fields.get("priority", ""),
+        "scheduled": _parse_epoch(fields.get("scheduled")),
         "due": _parse_epoch(fields.get("due")),
         "wait": _parse_epoch(fields.get("wait")),
         "entry": _parse_epoch(fields.get("entry")),
@@ -219,6 +221,8 @@ def urgency(task, now, blocked=False, blocking=False):
         else:
             scale = 0.2
         value += 12.0 * scale
+    if task["scheduled"] and task["scheduled"] < now:
+        value += 5.0
     value += {"H": 6.0, "M": 3.9, "L": 1.8}.get(task["priority"], 0.0)
     if "next" in task["tags"]:
         value += 15.0
@@ -291,8 +295,8 @@ def _change(local, path, payload, remote):
 
 
 def snooze_task(uuid, days=None):
-    """Fälligkeit um `days` (Standard TASKS_SNOOZE_DAYS) verschieben – ab dem späteren von Fälligkeit
-    und heute. Gibt die neue Fälligkeit zurück."""
+    """Wunschdatum, sonst Deadline um `days` (Standard TASKS_SNOOZE_DAYS) verschieben – ab dem späteren von
+    Datum und heute. Gibt das neue Datum zurück."""
     days = days or _setting("TASKS_SNOOZE_DAYS", SNOOZE_DAYS)
     return _change(
         lambda command, timeout: taskwarrior.snooze(command, uuid, days, timezone.localtime(), timeout=timeout),
@@ -324,6 +328,7 @@ def parse_new(data):
         "project": data.get("project", "").strip(),
         "tags": tags,
         "priority": data.get("priority", "").strip().upper(),
+        "scheduled": data.get("scheduled", "").strip(),
         "due": data.get("due", "").strip(),
     }
     return fields, taskwarrior.new_task_errors(fields)
@@ -343,9 +348,10 @@ def add_task(fields):
 
 def edit_values(task):
     """Felder eines Tasks aus `load()` so, wie sie im Formular stehen (Tags als Liste)."""
-    due = timezone.localtime(task["due"]).strftime("%Y-%m-%d") if task["due"] else ""
+    dates = {key: timezone.localtime(task[key]).strftime("%Y-%m-%d") if task.get(key) else ""
+             for key in taskwarrior.DATE_FIELDS}
     return {"description": task["description"], "project": task["project"], "tags": list(task["tags"]),
-            "priority": task["priority"], "due": due}
+            "priority": task["priority"], **dates}
 
 
 def parse_edit(data, task):
@@ -387,7 +393,21 @@ def _days(n):
     return "1 Tag" if n == 1 else f"{n} Tagen"
 
 
+def _wish_label(day, today):
+    delta = (day - today).days
+    if delta < 0:
+        return f"Wunsch vor {_days(-delta)}"
+    return "Wunsch " + {0: "heute", 1: "morgen"}.get(delta, date_label(day))
+
+
+def _can_snooze(task, today):
+    now = timezone.localtime().replace(year=today.year, month=today.month, day=today.day)
+    return taskwarrior.can_snooze(task.get("scheduled"), task["due"], _setting("TASKS_SNOOZE_DAYS", SNOOZE_DAYS), now)
+
+
 def build_item(task, today, days_ahead=DAYS_AHEAD):
+    """Ein Task für die Liste. `kind` richtet sich nur nach der Deadline (`due`): Ein verstrichenes Wunschdatum
+    (`scheduled`) macht nichts überfällig, bringt den Task aber in die Liste (`soon`)."""
     kind, label, soon = "ok", "", False
     if task["due"]:
         due_day = timezone.localtime(task["due"]).date()
@@ -401,6 +421,11 @@ def build_item(task, today, days_ahead=DAYS_AHEAD):
             label = "morgen fällig"
         else:
             label = f"fällig {date_label(due_day)}"
+    wish_label = ""
+    if task.get("scheduled"):
+        wish_day = timezone.localtime(task["scheduled"]).date()
+        wish_label = _wish_label(wish_day, today)
+        soon = soon or (wish_day - today).days <= days_ahead
     meta = []
     if task["project"]:
         meta.append(task["project"])
@@ -411,8 +436,10 @@ def build_item(task, today, days_ahead=DAYS_AHEAD):
         "name": task["description"],
         "kind": kind,
         "label": label,
+        "wish_label": wish_label,
         "soon": soon,
         "has_due": task["due"] is not None,
+        "can_snooze": _can_snooze(task, today),
         "meta": " · ".join(meta),
         "priority": task["priority"],
         "priority_label": PRIORITY_LABELS.get(task["priority"], ""),
@@ -424,7 +451,7 @@ def build_item(task, today, days_ahead=DAYS_AHEAD):
 STATUS_LABELS = {"red": "überfällig", "amber": "heute fällig", "green": "nichts fällig", "unknown": "keine Daten"}
 
 
-NEW_FIELDS = ("description", "project", "tags", "priority", "due")
+NEW_FIELDS = ("description", "project", "tags", "priority", "scheduled", "due")
 
 
 def _edit_context(tasks, form, errors, message):
@@ -478,7 +505,7 @@ def get_tile(show_all=False, now=None, flash="", edit=False, form=None, errors=N
         source=source,
         note=note,
         can_write=can_write(source),
-        items=items if show_all else soon,  # standardmäßig nur, was bis morgen fällig ist
+        items=items if show_all else soon,  # standardmäßig nur, was bis morgen fällig oder gewünscht ist
         count_all=len(items),
         count_soon=len(soon),
     )

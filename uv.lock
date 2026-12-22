@@ -27,7 +27,7 @@ wheels = [
 
 [[package]]
 name = "django-tasks"
-version = "0.6.0"
+version = "0.7.0"
 source = { editable = "." }
 dependencies = [
     { name = "django" },

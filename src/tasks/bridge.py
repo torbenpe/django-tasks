@@ -5,8 +5,9 @@ Die Brücke läuft deshalb auf dem Mac, als der angemeldete Benutzer, und kann g
 
     GET  /tasks                    offene Tasks wie `task status:pending export`
     POST /tasks                    Task anlegen, Body {"description": …, "project": …, "tags": […],
-                                   "priority": …, "due": "JJJJ-MM-TT"}
-    POST /tasks/<uuid>/snooze      Fälligkeit verschieben, Body {"days": 7}
+                                   "priority": …, "scheduled": "JJJJ-MM-TT", "due": "JJJJ-MM-TT"}
+                                   (scheduled = Wunschdatum, due = Deadline)
+    POST /tasks/<uuid>/snooze      Wunschdatum, sonst Deadline verschieben, Body {"days": 7}
     POST /tasks/<uuid>/done        Task abhaken
     POST /tasks/<uuid>/modify      Task ändern, Body wie beim Anlegen (alle Felder, leer = löschen)
     POST /tasks/<uuid>/delete      Task löschen
