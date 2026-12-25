@@ -130,6 +130,7 @@ def _from_cli(entry):
         "entry": taskwarrior.parse_date(entry.get("entry")),
         "active": bool(entry.get("start")),
         "annotations": len(entry.get("annotations") or []),
+        "notes": taskwarrior.annotations(entry),
         "depends": list(entry.get("depends") or []),
         "urgency": float(entry.get("urgency") or 0),
     }
@@ -186,6 +187,15 @@ def _parse_epoch(value):
         return None
 
 
+def _notes_from_db(fields):
+    """Wie `taskwarrior.annotations`; in der Datenbank heißt das Feld `annotation_<Unixzeit>`."""
+    notes = []
+    for key, text in fields.items():
+        if key.startswith("annotation_") and (when := _parse_epoch(key.removeprefix("annotation_"))):
+            notes.append({"entry": when.strftime("%Y%m%dT%H%M%SZ"), "description": str(text)})
+    return sorted(notes, key=lambda note: note["entry"])
+
+
 def _from_db(uuid, fields, task_id):
     return {
         "id": task_id,
@@ -200,6 +210,7 @@ def _from_db(uuid, fields, task_id):
         "entry": _parse_epoch(fields.get("entry")),
         "active": bool(fields.get("start")),
         "annotations": sum(1 for key in fields if key.startswith("annotation_")),
+        "notes": _notes_from_db(fields),
         "depends": [key[4:] for key in fields if key.startswith("dep_")],
         "urgency": 0.0,
     }
@@ -330,6 +341,7 @@ def parse_new(data):
         "priority": data.get("priority", "").strip().upper(),
         "scheduled": data.get("scheduled", "").strip(),
         "due": data.get("due", "").strip(),
+        "annotation": " ".join(data.get("annotation", "").split()),
     }
     return fields, taskwarrior.new_task_errors(fields)
 
@@ -375,6 +387,15 @@ def delete_task(uuid):
     return _change(
         lambda command, timeout: taskwarrior.delete(command, uuid, timeout=timeout),
         f"/tasks/{uuid}/delete", {},
+        lambda answer: str(answer.get("description") or ""),
+    )
+
+
+def delete_annotation(uuid, entry):
+    """Eine Anmerkung löschen (`entry` aus `notes`). Gibt ihren Text zurück."""
+    return _change(
+        lambda command, timeout: taskwarrior.denotate(command, uuid, entry, timeout=timeout),
+        f"/tasks/{uuid}/denotate", {"entry": entry},
         lambda answer: str(answer.get("description") or ""),
     )
 

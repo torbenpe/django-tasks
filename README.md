@@ -81,13 +81,19 @@ Die Kachel selbst kann das nicht. Wer eine eigene Seite baut, nimmt aus `tasks.c
   Geprüft werden nur geänderte Felder: Ein im Terminal vergebenes Projekt mit Leerzeichen darf bleiben.
 - `delete_task(uuid)` ruft `task <uuid> delete` auf. Rückgängig macht das `task undo`.
 
-Beides gilt bei wiederkehrenden Tasks nur für diesen einen Termin. Über die Brücke geht es ab Version 0.6.0 der Brücke, das Wunschdatum ab 0.7.0.
+- `delete_annotation(uuid, entry)` löscht eine Anmerkung (`task <uuid> denotate …`).
+
+**Anmerkungen** (Annotationen, ab 0.8.0): `load()` liefert sie je Task als `notes`, eine Liste aus `entry` (Zeitstempel) und
+`description`, älteste zuerst. Eine neue kommt über das Feld `annotation` in `add_task` und `modify_task` dazu (eine Zeile,
+höchstens 500 Zeichen). Die Kachel des Pakets zeigt sie nicht.
+
+Das gilt bei wiederkehrenden Tasks nur für diesen einen Termin. Über die Brücke geht es ab Version 0.6.0 der Brücke, das Wunschdatum ab 0.7.0, Anmerkungen ab 0.8.0.
 
 ## Einbauen
 
 ```toml
 # pyproject.toml – Version festnageln; das Archiv braucht kein git im Docker-Image
-dependencies = ["django-tasks @ https://github.com/torbenpe/django-tasks/archive/refs/tags/v0.7.0.tar.gz"]
+dependencies = ["django-tasks @ https://github.com/torbenpe/django-tasks/archive/refs/tags/v0.8.0.tar.gz"]
 ```
 
 ```python
@@ -111,8 +117,8 @@ ein Skript für `data-collapse` (etwa aus django-routinen), dieses weglassen (so
 
 ### Im Container (OrbStack/Docker): Tasks-Brücke
 
-Die Brücke läuft auf dem Mac (als LaunchAgent) und kann genau sechs Dinge: offene Tasks liefern, eine
-Fälligkeit verschieben, einen Task abhaken, anlegen, ändern und löschen. Sie hört nur auf 127.0.0.1 und verlangt einen Schlüssel, den sie beim ersten Start
+Die Brücke läuft auf dem Mac (als LaunchAgent) und kann genau sieben Dinge: offene Tasks liefern, eine
+Fälligkeit verschieben, einen Task abhaken, anlegen, ändern und löschen und eine Anmerkung löschen. Sie hört nur auf 127.0.0.1 und verlangt einen Schlüssel, den sie beim ersten Start
 selbst anlegt (Rechte 600). Django liest ihn aus derselben Datei – den Ordner dafür in den Container
 einbinden.
 

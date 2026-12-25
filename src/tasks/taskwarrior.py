@@ -137,6 +137,7 @@ def delete(command, uuid, timeout=10):
 DESCRIPTION_MAX = 300
 PROJECT_MAX = 80
 TAGS_MAX = 10
+ANNOTATION_MAX = 500
 PRIORITIES = ("", "H", "M", "L")
 # Bewusst eng: Leerzeichen, Doppelpunkte oder Klammern würde `task` als eigene Argumente oder Filter lesen
 PROJECT_RE = re.compile(r"\w[\w.\-]*")
@@ -144,17 +145,21 @@ TAG_RE = re.compile(r"\w[\w\-]*")
 DATE_FIELDS = ("scheduled", "due")  # Wunschdatum und Deadline, so heißen sie in Taskwarrior
 DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _CREATED_RE = re.compile(r"Created task (\d+)")
+_CREATED_UUID_RE = re.compile(rf"Created task ({UUID_RE.pattern})")
 
 
 def new_task_errors(fields):
     """Fehler je Feld (leer = in Ordnung). `fields`: description, project, tags (Liste), priority,
-    scheduled (Wunschdatum) und due (Deadline), beide JJJJ-MM-TT oder leer. Prüft auch die Brücke, damit sie nur Taskwarrior-taugliche Werte weitergibt."""
+    scheduled (Wunschdatum) und due (Deadline), beide JJJJ-MM-TT oder leer, annotation (neue Anmerkung). Prüft auch die Brücke, damit sie nur Taskwarrior-taugliche Werte weitergibt."""
     errors = {}
     description = fields.get("description")
     if not isinstance(description, str) or not description.strip():
         errors["description"] = "fehlt"
     elif len(description) > DESCRIPTION_MAX or "\n" in description or "\r" in description:
         errors["description"] = f"eine Zeile, höchstens {DESCRIPTION_MAX} Zeichen"
+    note = fields.get("annotation") or ""
+    if not isinstance(note, str) or len(note) > ANNOTATION_MAX or "\n" in note or "\r" in note:
+        errors["annotation"] = f"eine Zeile, höchstens {ANNOTATION_MAX} Zeichen"
     project = fields.get("project") or ""
     if not isinstance(project, str) or (project and (len(project) > PROJECT_MAX or not PROJECT_RE.fullmatch(project))):
         errors["project"] = "ungültiges Zeichen"
@@ -222,12 +227,13 @@ def edit_errors(fields, current):
     changed = changed_fields(fields, current)
     if "due" in changed:
         changed.setdefault("scheduled", None)  # eine frühere Deadline kann vor dem alten Wunschdatum liegen
+    changed["annotation"] = None  # kommt immer dazu, ersetzt nichts
     return {key: message for key, message in new_task_errors(fields).items() if key in changed}
 
 
 def modify(command, uuid, fields, now, timeout=10):
     """Ändert einen offenen Task (`task <uuid> modify`), und zwar nur, was anders ist. `fields` wie bei `add`,
-    ein leeres Feld löscht die Angabe. Gibt die Beschreibung zurück.
+    ein leeres Feld löscht die Angabe. `annotation` kommt als weitere Anmerkung dazu. Gibt die Beschreibung zurück.
 
     Ein neuer Tag behält die Uhrzeit des alten Datums. `now` muss in der Ortszeit sein (wie bei `snooze`).
     """
@@ -237,8 +243,13 @@ def modify(command, uuid, fields, now, timeout=10):
         key, message = next(iter(errors.items()))
         raise TaskError(f"ungültige Angabe ({key}: {message})")
     changed = changed_fields(fields, current)
-    if not changed:
-        return current["description"]
+    if changed:
+        _modify(command, uuid, task, current, changed, now, timeout)
+    _annotate(command, uuid, fields, timeout)
+    return changed.get("description", current["description"]).strip()
+
+
+def _modify(command, uuid, task, current, changed, now, timeout):
     args = []
     if "project" in changed:
         args.append(f"project:{changed['project']}")
@@ -253,7 +264,31 @@ def modify(command, uuid, fields, now, timeout=10):
     if "description" in changed:
         args.extend(["--", changed["description"].strip()])
     _run(command, ["rc.recurrence.confirmation=no", uuid, "modify", *args], timeout, "task modify")
-    return changed.get("description", current["description"]).strip()
+
+
+def _annotate(command, uuid, fields, timeout):
+    if note := (fields.get("annotation") or "").strip():
+        _run(command, [uuid, "annotate", "--", note], timeout, "task annotate")
+
+
+def annotations(entry):
+    """Anmerkungen eines Tasks aus `task export` als Liste {"entry": Zeitstempel, "description": Text}, älteste zuerst."""
+    notes = [note for note in entry.get("annotations") or [] if isinstance(note, dict)]
+    return sorted(({"entry": str(n.get("entry") or ""), "description": str(n.get("description") or "")} for n in notes),
+                  key=lambda note: note["entry"])
+
+
+def denotate(command, uuid, entry, timeout=10):
+    """Löscht die Anmerkung mit dem Zeitstempel `entry` (wie im Export, je Task eindeutig). Gibt ihren Text zurück.
+
+    `task denotate` sucht nach dem Text und nimmt zuerst eine Anmerkung, die ganz so lautet.
+    """
+    task = _pending(command, uuid, timeout)
+    note = next((n for n in annotations(task) if n["entry"] == entry), None)
+    if note is None:
+        raise TaskError("Anmerkung nicht gefunden")
+    _run(command, ["rc.recurrence.confirmation=no", uuid, "denotate", "--", note["description"]], timeout, "task denotate")
+    return note["description"]
 
 
 def _moved_date(old, day, now):
@@ -271,13 +306,15 @@ def add(command, fields, timeout=10):
 
     Die Beschreibung steht hinter `--`: Was darin wie `project:x`, `+tag` oder `due:…` aussieht, bleibt Text.
     Ein Datum ohne Uhrzeit setzt Taskwarrior auf Mitternacht in der Ortszeit des Macs.
+    Mit einer Anmerkung (`annotation`) nennt Taskwarrior die UUID statt der ID, um sie dort anzuhängen.
     """
     errors = new_task_errors(fields)
     if errors:
         key, message = next(iter(errors.items()))
         raise TaskError(f"ungültige Angabe ({key}: {message})")
     description = fields["description"].strip()
-    args = ["rc.verbose=new-id", "add"]
+    note = (fields.get("annotation") or "").strip()
+    args = [f"rc.verbose={'new-uuid' if note else 'new-id'}", "add"]
     if fields.get("project"):
         args.append(f"project:{fields['project']}")
     args.extend(f"+{tag}" for tag in fields.get("tags") or [])
@@ -285,5 +322,10 @@ def add(command, fields, timeout=10):
         args.append(f"priority:{fields['priority']}")
     args.extend(f"{key}:{fields[key]}" for key in DATE_FIELDS if fields.get(key))
     out = _run(command, [*args, "--", description], timeout, "task add")
+    if note:
+        if not (match := _CREATED_UUID_RE.search(out)):
+            raise TaskError("Task angelegt, aber ohne die Anmerkung")
+        _annotate(command, match.group(1), fields, timeout)
+        return None, description
     match = _CREATED_RE.search(out)
     return (int(match.group(1)) if match else None), description

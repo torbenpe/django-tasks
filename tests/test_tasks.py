@@ -59,8 +59,8 @@ class Sandbox(SimpleTestCase):
             "#!/bin/sh\n"
             # task add: Argumente je Zeile festhalten (Beschreibung mit Leerzeichen bleibt ein Argument)
             'case "$*" in *" add "*) '
-            f'printf "%s\\n" "$@" > "{self.dir}/add.txt"; echo "Created task 7."; exit 0;; esac\n'
-            'case "$*" in *" modify "*|*" done"|*" delete") '
+            f'printf "%s\\n" "$@" > "{self.dir}/add.txt"; case "$*" in *new-uuid*) echo "Created task {U("9")}.";; *) echo "Created task 7.";; esac; exit 0;; esac\n'
+            'case "$*" in *" modify "*|*" annotate "*|*" denotate "*|*" done"|*" delete") '
             f'echo "$@" >> "{self.dir}/modify.txt"; exit 0;; esac\n'
             f'echo "$@" > "{self.dir}/args.txt"\n'
             f'cat "{self.dir}/out.json"\n'
@@ -179,6 +179,8 @@ class DbTests(Sandbox):
         self.assertEqual([(i["id"], i["name"]) for i in tile["items"]], [(2, "Überfällig"), (1, "Ohne alles"), (4, "Blockiert")])
         self.assertEqual(tile["items"][0]["meta"], "projekt-a · +kunde")
         self.assertEqual(tile["status"], "red")
+        task = next(t for t in core.load(NOW)[0] if t["uuid"] == "b")
+        self.assertEqual([n["description"] for n in task["notes"]], ["Notiz"])
 
     def test_urgency_matches_taskwarrior_defaults(self):
         self.sample()
@@ -489,6 +491,45 @@ class EditTests(Sandbox):
         self.assertEqual(self.modified()[-3:], ["rc.recurrence.confirmation=no", U("b"), "delete"])
 
 
+class AnnotationTests(Sandbox):
+    def setUp(self):
+        super().setUp()
+        self.fake_task(json.dumps([{
+            "id": 1, "uuid": U("b"), "description": "Öl", "status": "pending", "urgency": 1,
+            "annotations": [{"entry": "20261202T100000Z", "description": "Neuer"},
+                            {"entry": "20261201T100000Z", "description": "+tag due:morgen"}]}]))
+        self.task = core.load(NOW)[0][0]
+
+    def fields(self, **changes):
+        values = {**core.edit_values(self.task), **changes}
+        return core.parse_edit({**values, "tags": ""}, self.task)
+
+    def test_load_lists_notes_oldest_first(self):
+        self.assertEqual([n["description"] for n in self.task["notes"]], ["+tag due:morgen", "Neuer"])
+        self.assertEqual(self.task["annotations"], 2)
+
+    def test_modify_adds_annotation_only(self):
+        fields, errors = self.fields(annotation=" Filter  W712 ")
+        self.assertEqual(errors, {})
+        core.modify_task(U("b"), fields)
+        self.assertEqual(self.modified()[-5:], [U("b"), "annotate", "--", "Filter", "W712"])
+        self.assertNotIn("modify", self.modified())
+
+    def test_too_long(self):
+        self.assertIn("annotation", self.fields(annotation="x" * 501)[1])
+
+    def test_add_with_annotation(self):
+        fields, _ = core.parse_new({"description": "Neu", "annotation": "Notiz"})
+        self.assertEqual(core.add_task(fields), (None, "Neu"))
+        self.assertEqual(self.modified()[-4:], [U("9"), "annotate", "--", "Notiz"])
+
+    def test_delete_annotation(self):
+        self.assertEqual(core.delete_annotation(U("b"), "20261201T100000Z"), "+tag due:morgen")
+        self.assertEqual(self.modified()[-5:], [U("b"), "denotate", "--", "+tag", "due:morgen"])
+        with self.assertRaisesMessage(core.SourceError, "Anmerkung nicht gefunden"):
+            core.delete_annotation(U("b"), "20261203T100000Z")
+
+
 WISH_EXPORT = [
     {"id": 1, "uuid": U("a"), "description": "Nur Wunsch", "scheduled": "20261126T230000Z", "status": "pending", "urgency": 5},
     {"id": 2, "uuid": U("b"), "description": "Beides", "scheduled": "20261123T230000Z", "due": "20261209T230000Z",
@@ -616,6 +657,16 @@ class BridgeTests(Sandbox):
         self.assertEqual(self.modified()[-6:], ["modify", "-buero", "--", "Neu", "–", "äöü"])
         self.assertEqual(core.delete_task(U("b")), "Überfällig")
         self.assertEqual(self.modified()[-2:], [U("b"), "delete"])
+
+    def test_annotations_through_bridge(self):
+        note = {"entry": "20261201T100000Z", "description": "Filter – W712"}
+        self.fake_task(json.dumps([{**CLI_EXPORT[1], "uuid": U("b"), "status": "pending", "annotations": [note]}]))
+        task = core.load(NOW)[0][0]
+        self.assertEqual(task["notes"], [note])
+        core.modify_task(U("b"), {**core.edit_values(task), "annotation": "Noch eine"})
+        self.assertEqual(self.modified()[-4:], ["annotate", "--", "Noch", "eine"])
+        self.assertEqual(core.delete_annotation(U("b"), note["entry"]), "Filter – W712")
+        self.assertEqual(self.modified()[-5:], ["denotate", "--", "Filter", "–", "W712"])
 
     def test_bridge_rejects_bad_change(self):
         with self.assertRaisesMessage(core.SourceError, "ungültige Angabe (project"):

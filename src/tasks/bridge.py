@@ -1,16 +1,17 @@
 """Tasks-Brücke: ein kleiner HTTP-Dienst auf dem Mac, damit Django im Container Taskwarrior nutzen kann.
 
 Im Linux-Container läuft das Mac-Programm `task` nicht, und `~/.task` ist dort nur lesend eingebunden.
-Die Brücke läuft deshalb auf dem Mac, als der angemeldete Benutzer, und kann genau sechs Dinge:
+Die Brücke läuft deshalb auf dem Mac, als der angemeldete Benutzer, und kann genau sieben Dinge:
 
     GET  /tasks                    offene Tasks wie `task status:pending export`
     POST /tasks                    Task anlegen, Body {"description": …, "project": …, "tags": […],
                                    "priority": …, "scheduled": "JJJJ-MM-TT", "due": "JJJJ-MM-TT"}
-                                   (scheduled = Wunschdatum, due = Deadline)
+                                   (scheduled = Wunschdatum, due = Deadline), dazu "annotation": …
     POST /tasks/<uuid>/snooze      Wunschdatum, sonst Deadline verschieben, Body {"days": 7}
     POST /tasks/<uuid>/done        Task abhaken
     POST /tasks/<uuid>/modify      Task ändern, Body wie beim Anlegen (alle Felder, leer = löschen)
     POST /tasks/<uuid>/delete      Task löschen
+    POST /tasks/<uuid>/denotate    eine Anmerkung löschen, Body {"entry": "20261225T150709Z"} (aus GET /tasks)
 
 Sonst nichts – keine beliebigen Befehle, keine anderen Felder.
 
@@ -39,8 +40,8 @@ from pathlib import Path
 from . import taskwarrior
 
 DEFAULT_PORT = 8504
-BODY_MAX = 8192  # reicht für 300 Zeichen Beschreibung, auch als \uXXXX
-_TASK_PATH = re.compile(r"/tasks/([0-9a-f-]{36})/(snooze|done|modify|delete)")
+BODY_MAX = 8192  # reicht für 300 Zeichen Beschreibung und 500 Zeichen Anmerkung, auch als \uXXXX
+_TASK_PATH = re.compile(r"/tasks/([0-9a-f-]{36})/(snooze|done|modify|delete|denotate)")
 
 
 def read_key(path):
@@ -106,6 +107,11 @@ class Handler(BaseHTTPRequestHandler):
                     fields = self._body()
                     with self.lock:
                         description = taskwarrior.modify(self.task_command, uuid, fields, datetime.now().astimezone())
+                    return self._reply(200, {"description": description})
+                if action == "denotate":
+                    entry = self._body().get("entry")
+                    with self.lock:
+                        description = taskwarrior.denotate(self.task_command, uuid, entry)
                     return self._reply(200, {"description": description})
                 days = self._body().get("days")
                 with self.lock:
